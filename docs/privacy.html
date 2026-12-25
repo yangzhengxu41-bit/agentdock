@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Privacy Policy — AgentDock</title>
+<link rel="icon" type="image/png" href="./assets/appicon.png" />
+<style>
+  :root {
+    --bg: #F5F5F7; --surface: #FFFFFF; --ink: #1D1D1F; --muted: #515154; --line: rgba(0,0,0,0.08); --blue: #007AFF;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--ink); font-family: var(--font-sans); line-height: 1.7; -webkit-font-smoothing: antialiased; }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 40px 24px 72px; }
+  .back { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; margin-bottom: 24px; }
+  .doc { background: var(--surface); border-radius: 20px; padding: 36px 38px; box-shadow: 0 4px 20px rgba(0,0,0,0.05), 0 0 0 1px var(--line); }
+  h1 { font-size: 30px; letter-spacing: -0.025em; margin-bottom: 6px; }
+  .meta { font-size: 13.5px; color: #6E6E73; margin-bottom: 28px; }
+  h2 { font-size: 18px; margin: 24px 0 8px; letter-spacing: -0.01em; }
+  p, li { font-size: 15px; color: var(--muted); }
+  ul { padding-left: 20px; margin: 8px 0; display: grid; gap: 6px; }
+  footer { margin-top: 28px; text-align: center; font-size: 13.5px; color: #6E6E73; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="back" href="./">← Back to AgentDock</a>
+  <article class="doc">
+    <h1>Privacy Policy</h1>
+    <p class="meta">Effective Date: December 25, 2026 · Contact: <a href="mailto:support@yangzhengxu.com">support@yangzhengxu.com</a></p>
+
+    <h2>1. Local-First Architecture</h2>
+    <p>AgentDock Core and AgentDock Pro are desktop software tools designed to run 100% locally on your macOS computer. The local orchestration gateway binds exclusively to <code>127.0.0.1</code> (localhost). We do not operate a cloud backend that receives your screen captures, Accessibility trees, keystrokes, window titles, or automation logs.</p>
+
+    <h2>2. Offline License Verification</h2>
+    <p>AgentDock Pro uses offline cryptographic verification (RFC 8032 Ed25519). Your license key is validated locally on your Mac using the embedded public key. The app does not require a cloud login and does not phone home to verify your license.</p>
+
+    <h2>3. No Forced Telemetry or Tracking</h2>
+    <p>Neither the AgentDock desktop app nor this static website uses third-party advertising trackers, behavioral analytics scripts, or telemetry beacons. If you optionally configure webhook alerts (such as Feishu, WeCom, Bark, or a custom URL), alert payloads are sent directly from your machine to the endpoints you configure.</p>
+
+    <h2>4. Purchase &amp; Support Communications</h2>
+    <p>When you email <a href="mailto:support@yangzhengxu.com">support@yangzhengxu.com</a> for support or purchase an AgentDock Pro license (including via future third-party Merchant of Record payment processors), we only receive the minimum information necessary to fulfill your order and provide support — typically your name, email address, order ID, and license record. Payment card details are handled exclusively by the payment processor and never touch our servers.</p>
+
+    <h2>5. Data Retention &amp; Deletion</h2>
+    <p>We retain license issuance and support correspondence only as long as needed to support your lifetime license and meet basic accounting obligations. You may request access to, correction of, or deletion of your support emails at any time by emailing <a href="mailto:support@yangzhengxu.com">support@yangzhengxu.com</a>.</p>
+  </article>
+  <footer>
+    <a href="./">Home</a> · <a href="./terms.html">Terms of Service</a> · <a href="./refund.html">14-Day Refund Policy</a>
+  </footer>
+</div>
+</body>
+</html>

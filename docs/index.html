@@ -1,0 +1,638 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AgentDock — Give every AI agent its own macOS display</title>
+<meta name="description" content="On-demand fixed-UUID macOS virtual displays for AI agents. Strict window & modal fencing, Zero-Trust lease policy, zero-dependency MCP server, and AgentDock Pro native menu-bar companion." />
+<meta property="og:title" content="AgentDock — Give every AI agent its own macOS display" />
+<meta property="og:description" content="Zero focus hijack on Display 1. Fixed-UUID virtual displays, 0px window & modal fence, Zero-Trust AI leases, and native macOS Liquid Glass Pro companion." />
+<meta property="og:image" content="https://agentdock.yangzhengxu.com/assets/demo-poster.png" />
+<meta property="og:url" content="https://agentdock.yangzhengxu.com" />
+<link rel="icon" type="image/png" href="./assets/appicon.png" />
+<style>
+  :root {
+    --bg: #F5F5F7;
+    --surface: #FFFFFF;
+    --ink: #1D1D1F;
+    --muted: #6E6E73;
+    --subtle: #86868B;
+    --line: rgba(0, 0, 0, 0.08);
+    --blue: #007AFF;
+    --blue-hover: #0066D6;
+    --blue-soft: rgba(0, 122, 255, 0.1);
+    --green: #1E8E3E;
+    --green-soft: rgba(52, 199, 89, 0.13);
+    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(0, 0, 0, 0.05);
+    --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.05), 0 0 0 1px rgba(0, 0, 0, 0.05);
+    --radius-lg: 20px;
+    --radius-md: 14px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+  /* Sticky Glass Nav */
+  header {
+    position: sticky; top: 0; z-index: 50;
+    background: rgba(245, 245, 247, 0.82);
+    backdrop-filter: blur(20px) saturate(160%);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+    border-bottom: 1px solid var(--line);
+  }
+  .nav-inner {
+    height: 60px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  }
+  .brand {
+    display: inline-flex; align-items: center; gap: 10px;
+    color: var(--ink); font-weight: 700; font-size: 17px; letter-spacing: -0.02em;
+  }
+  .brand:hover { text-decoration: none; }
+  .brand img { width: 28px; height: 28px; display: block; }
+  .nav-links {
+    display: flex; align-items: center; gap: 22px; font-size: 14px; font-weight: 500;
+  }
+  .nav-links a { color: #3A3A3C; }
+  .nav-links a:hover { color: var(--ink); text-decoration: none; }
+  .lang-btn {
+    border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+    font-size: 12.5px; font-weight: 600; padding: 5px 11px; border-radius: 99px;
+    cursor: pointer; font-family: var(--font-sans);
+  }
+  .lang-btn:hover { border-color: rgba(0,0,0,0.2); }
+
+  /* Hero */
+  .hero {
+    padding: 72px 0 52px; text-align: center;
+  }
+  .hero h1 {
+    max-width: 820px; margin: 0 auto;
+    font-size: clamp(34px, 5vw, 56px); font-weight: 700;
+    letter-spacing: -0.032em; line-height: 1.08; color: var(--ink);
+  }
+  .hero p.lead {
+    max-width: 680px; margin: 18px auto 0;
+    font-size: clamp(16px, 2vw, 19px); color: var(--muted); font-weight: 400;
+  }
+  .cta-row {
+    margin-top: 28px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px;
+  }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    height: 44px; padding: 0 22px; border-radius: 99px;
+    font-size: 15px; font-weight: 600; transition: background 0.15s, transform 0.15s;
+  }
+  .btn:hover { text-decoration: none; }
+  .btn-primary { background: var(--blue); color: #FFFFFF; box-shadow: 0 4px 14px rgba(0, 122, 255, 0.24); }
+  .btn-primary:hover { background: var(--blue-hover); }
+  .btn-secondary { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }
+  .btn-secondary:hover { background: #FAFAFC; }
+
+  /* Demo Video Showcase */
+  .demo-shell {
+    margin: 44px auto 0; max-width: 960px;
+    border-radius: var(--radius-lg); overflow: hidden;
+    background: var(--surface); box-shadow: var(--shadow-md);
+  }
+  .demo-shell video {
+    width: 100%; display: block; aspect-ratio: 16 / 9; background: #F5F5F7;
+  }
+  .demo-caption {
+    padding: 11px 18px; font-size: 13px; color: var(--muted);
+    border-top: 1px solid var(--line);
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    background: #FAFAFC;
+  }
+
+  /* Sections */
+  section.block { padding: 68px 0; }
+  .sec-head { text-align: center; max-width: 660px; margin: 0 auto 40px; }
+  .sec-head h2 {
+    font-size: clamp(26px, 3.4vw, 36px); font-weight: 700;
+    letter-spacing: -0.025em; line-height: 1.15;
+  }
+  .sec-head p { margin-top: 10px; font-size: 16.5px; color: var(--muted); }
+
+  /* Feature Grid */
+  .grid-2 {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px;
+  }
+  .card {
+    background: var(--surface); border-radius: var(--radius-lg);
+    padding: 28px; box-shadow: var(--shadow-sm);
+  }
+  .card h3 { font-size: 19px; font-weight: 700; letter-spacing: -0.015em; }
+  .card p { margin-top: 8px; font-size: 14.5px; color: var(--muted); }
+  .tag {
+    display: inline-block; margin-bottom: 12px;
+    padding: 3px 10px; border-radius: 99px;
+    background: var(--blue-soft); color: var(--blue);
+    font-size: 12px; font-weight: 600;
+  }
+
+  /* Pro Highlight Panel */
+  .pro-panel {
+    background: var(--surface); border-radius: var(--radius-lg);
+    padding: 34px; box-shadow: var(--shadow-md);
+    display: grid; grid-template-columns: 1fr 1fr; gap: 28px; align-items: center;
+  }
+  .pro-panel > * { min-width: 0; }
+  .pro-list { list-style: none; margin-top: 16px; display: grid; gap: 11px; }
+  .pro-list li { font-size: 14.5px; color: #3A3A3C; padding-left: 22px; position: relative; }
+  .pro-list li::before {
+    content: "✓"; position: absolute; left: 0; top: 0;
+    color: var(--blue); font-weight: 700;
+  }
+  .code-panel {
+    background: #F5F5F7; border: 1px solid var(--line); border-radius: var(--radius-md);
+    padding: 18px 18px; font-family: var(--font-mono); font-size: 11.8px; line-height: 1.65;
+    white-space: pre; overflow-x: auto; max-width: 100%; color: var(--ink);
+  }
+  .code-panel .cm { color: #86868B; }
+  .code-panel .str { color: #0066D6; }
+
+  /* Pricing */
+  .pricing-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px;
+    align-items: stretch;
+  }
+  .price-card {
+    background: var(--surface); border-radius: var(--radius-lg);
+    padding: 28px 26px; box-shadow: var(--shadow-sm);
+    display: flex; flex-direction: column;
+  }
+  .price-card.featured {
+    box-shadow: 0 18px 46px rgba(0, 122, 255, 0.14), 0 0 0 1.5px var(--blue);
+  }
+  .price-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .price-name { font-size: 19px; font-weight: 700; }
+  .pill-eb {
+    font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 99px;
+    background: var(--blue-soft); color: var(--blue);
+  }
+  .price-num {
+    margin-top: 14px; font-size: 36px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1;
+  }
+  .price-alt { margin-top: 4px; font-size: 13.5px; color: var(--muted); }
+  .price-list {
+    list-style: none; margin: 20px 0 24px; display: grid; gap: 9px; flex: 1;
+  }
+  .price-list li { font-size: 14px; color: #3A3A3C; padding-left: 20px; position: relative; }
+  .price-list li::before { content: "•"; position: absolute; left: 4px; color: var(--blue); font-weight: 700; }
+  .price-btn { width: 100%; height: 42px; font-size: 14.5px; }
+  .checkout-note {
+    margin-top: 10px; font-size: 12px; color: var(--subtle); text-align: center;
+  }
+
+  .trust-strip {
+    margin-top: 24px; padding: 16px 22px; border-radius: var(--radius-md);
+    background: var(--surface); box-shadow: var(--shadow-sm);
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 18px 28px;
+    font-size: 13.5px; color: #3A3A3C;
+  }
+  .trust-strip strong { color: var(--ink); }
+
+  /* Policy Summary Cards */
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+  .legal-card {
+    background: var(--surface); border-radius: var(--radius-md);
+    padding: 22px; box-shadow: var(--shadow-sm);
+    display: flex; flex-direction: column; justify-content: space-between; gap: 12px;
+  }
+  .legal-card h3 { font-size: 16px; font-weight: 700; }
+  .legal-card p { font-size: 13.5px; color: var(--muted); }
+  .legal-card a { font-size: 13.5px; font-weight: 600; }
+
+  footer {
+    border-top: 1px solid var(--line); padding: 36px 0 48px;
+    font-size: 13.5px; color: var(--muted);
+  }
+  .foot-inner {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px;
+  }
+  .foot-links { display: flex; flex-wrap: wrap; gap: 18px; }
+  .foot-links a { color: var(--muted); }
+  .foot-links a:hover { color: var(--ink); }
+
+  @media (max-width: 860px) {
+    .grid-2, .pricing-grid, .grid-3, .pro-panel { grid-template-columns: 1fr; }
+    .nav-links { gap: 12px; font-size: 13px; }
+    .nav-links a.hide-sm { display: none; }
+    .hero { padding: 42px 0 32px; }
+    .pro-panel { padding: 22px; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav-inner">
+    <a class="brand" href="./">
+      <img src="./assets/appicon.png" alt="AgentDock" />
+      <span>AgentDock</span>
+    </a>
+    <nav class="nav-links">
+      <a href="#features" class="hide-sm" data-i18n="nav_features">Features</a>
+      <a href="#pricing" data-i18n="nav_pricing">Pricing</a>
+      <a href="#policies" class="hide-sm" data-i18n="nav_policies">Policies</a>
+      <a href="https://github.com/yangzhengxu41-bit/agentdock" target="_blank" rel="noopener">GitHub</a>
+      <button type="button" class="lang-btn" id="lang-toggle">中文</button>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <!-- HERO -->
+  <section class="hero">
+    <h1 data-i18n="hero_title">Give every AI agent its own macOS display.</h1>
+    <p class="lead" data-i18n="hero_lead">
+      On-demand fixed-UUID virtual displays for macOS GUI agents — strict window &amp; modal fencing, Zero-Trust lease enforcement, and a zero-dependency MCP server so Display 1 always stays yours.
+    </p>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="https://github.com/yangzhengxu41-bit/agentdock" target="_blank" rel="noopener" data-i18n="cta_github">Get Core on GitHub (Apache-2.0)</a>
+      <a class="btn btn-secondary" href="#pricing" data-i18n="cta_pricing">See Pro Pricing</a>
+    </div>
+
+    <div class="demo-shell">
+      <video autoplay loop muted playsinline controls poster="./assets/demo-poster.png">
+        <source src="./assets/agentdock-demo-25s-en.mp4" type="video/mp4" />
+        <img src="./assets/demo-poster.png" alt="AgentDock 25-second demo preview" style="width:100%;display:block;" />
+      </video>
+      <div class="demo-caption">
+        <span data-i18n="demo_cap">25-second walkthrough: fixed-UUID displays, 0px modal fence, Liquid Glass popover, Borrow &amp; Auto-Return HUD, Zero-Trust leases &amp; MCP.</span>
+        <span>macOS 13+ · Apple Silicon</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- CORE CAPABILITIES -->
+  <section id="features" class="block">
+    <div class="sec-head">
+      <h2 data-i18n="feat_heading">Built for 24/7 multi-agent macOS setups</h2>
+      <p data-i18n="feat_sub">Hard lessons from running Claude, Cursor, and custom GUI automations alongside daily work on one Mac.</p>
+    </div>
+
+    <div class="grid-2">
+      <article class="card">
+        <span class="tag" data-i18n="f1_tag">Fixed Hardware Identity</span>
+        <h3 data-i18n="f1_title">Deterministic 1920×1080 Virtual Displays</h3>
+        <p data-i18n="f1_body">Each slot binds a fixed vendorID, productID, and serialNum via CGVirtualDisplay. macOS resolves the exact same Display UUID across hundreds of create/remove cycles — zero ColorSync .icc bloat.</p>
+      </article>
+
+      <article class="card">
+        <span class="tag" data-i18n="f2_tag">0.5s Patrol · 0px Tolerance</span>
+        <h3 data-i18n="f2_title">Strict Window &amp; Modal Fence</h3>
+        <p data-i18n="f2_body">Main windows, child windows, and cross-PID NSOpenPanel / NSSavePanel file dialogs are fenced strictly inside their assigned virtual display with 0px left-edge tolerance onto Display 1.</p>
+      </article>
+
+      <article class="card">
+        <span class="tag" data-i18n="f3_tag">Gateway-Enforced</span>
+        <h3 data-i18n="f3_title">Zero-Trust AI Lease Policy</h3>
+        <p data-i18n="f3_body">Never rely on prompts to remind an agent to clean up. Non-whitelisted callers cannot pin keep_alive=true or pass idle_timeout_s=0; escalation attempts return HTTP 403 and idle slots auto-reclaim in 30 minutes.</p>
+      </article>
+
+      <article class="card">
+        <span class="tag" data-i18n="f4_tag">Zero Dependencies</span>
+        <h3 data-i18n="f4_title">1-Block stdio MCP Server</h3>
+        <p data-i18n="f4_body">Connect Claude Desktop, Cursor, Windsurf, Codex, or your own scripts over standard stdio MCP or localhost HTTP (127.0.0.1:18765), built on top of the cua-driver daemon for Accessibility &amp; input.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- PRO NATIVE WORKFLOW -->
+  <section class="block" style="padding-top:16px;">
+    <div class="pro-panel">
+      <div>
+        <span class="tag">AgentDock Pro</span>
+        <h2 style="font-size:28px;letter-spacing:-0.025em;line-height:1.15;" data-i18n="pro_title">30 FPS live zoom + 0ms Borrow to Display 1</h2>
+        <p style="margin-top:10px;font-size:15px;color:var(--muted);" data-i18n="pro_desc">
+          macOS has one Key Window and one IME engine — simulated clicking inside a PiP preview never feels native. AgentDock Pro skips fragile fake clicks completely and requires zero Accessibility permission of its own.
+        </p>
+        <ul class="pro-list">
+          <li data-i18n="pro_li1">Native macOS Liquid Glass menu-bar popover showing only active slots at exact app aspect ratios.</li>
+          <li data-i18n="pro_li2">1-click Borrow to Display 1 brings the real app window to your main screen; switch away and it auto-returns.</li>
+          <li data-i18n="pro_li3">Moderate centered 30 FPS live zoom lightbox — press Esc or click outside to dismiss instantly.</li>
+          <li data-i18n="pro_li4">Offline RFC 8032 Ed25519 license key (no cloud account, no DRM phone-home) + Feishu, WeCom, Bark &amp; Webhook alerts.</li>
+        </ul>
+      </div>
+      <pre class="code-panel" aria-label="MCP Configuration"><span class="cm">// Connect any MCP client in 1 JSON block</span>
+{
+  <span class="str">"mcpServers"</span>: {
+    <span class="str">"agentdock"</span>: {
+      <span class="str">"command"</span>: <span class="str">"/path/to/agentdock/.venv/bin/python"</span>,
+      <span class="str">"args"</span>: [<span class="str">"-m"</span>, <span class="str">"pgo.mcp_server"</span>]
+    }
+  }
+}</pre>
+    </div>
+  </section>
+
+  <!-- PRICING -->
+  <section id="pricing" class="block">
+    <div class="sec-head">
+      <h2 data-i18n="price_heading">Simple, one-time software pricing</h2>
+      <p data-i18n="price_sub">Free Apache-2.0 open-source Core, or a lifetime offline Pro license with no subscription lock-in.</p>
+    </div>
+
+    <div class="pricing-grid">
+      <!-- Core -->
+      <div class="price-card">
+        <div class="price-head">
+          <span class="price-name">AgentDock Core</span>
+          <span class="pill-eb" style="background:var(--green-soft);color:var(--green);">Apache-2.0</span>
+        </div>
+        <div class="price-num">$0 <span style="font-size:18px;font-weight:500;color:var(--muted);">/ ¥0</span></div>
+        <div class="price-alt" data-i18n="c_sub">Free &amp; open-source forever</div>
+        <ul class="price-list">
+          <li data-i18n="c_1">Fixed-UUID 1920×1080 virtual displays (up to 2 concurrent)</li>
+          <li data-i18n="c_2">Strict 0.5s window &amp; modal fence (0px leak)</li>
+          <li data-i18n="c_3">Tiered input router + 800ms human-idle deference</li>
+          <li data-i18n="c_4">Zero-Trust AI lease policy &amp; auto-reclaim</li>
+          <li data-i18n="c_5">Zero-dependency stdio MCP Server + HTTP API</li>
+        </ul>
+        <a class="btn btn-secondary price-btn" href="https://github.com/yangzhengxu41-bit/agentdock" target="_blank" rel="noopener" data-i18n="c_btn">Download on GitHub</a>
+        <div class="checkout-note" data-i18n="c_note">Source code &amp; install script on GitHub</div>
+      </div>
+
+      <!-- Pro Early-Bird -->
+      <div class="price-card featured">
+        <div class="price-head">
+          <span class="price-name">AgentDock Pro</span>
+          <span class="pill-eb" data-i18n="p_badge">Early-Bird Lifetime</span>
+        </div>
+        <div class="price-num">$29 <span style="font-size:18px;font-weight:500;color:var(--muted);">/ ¥199</span></div>
+        <div class="price-alt" data-i18n="p_sub">One-time payment · Regular $39 / ¥268</div>
+        <ul class="price-list">
+          <li data-i18n="p_1">Everything in Core + up to 8 concurrent virtual displays</li>
+          <li data-i18n="p_2">Native macOS Liquid Glass menu-bar popover &amp; live previews</li>
+          <li data-i18n="p_3">1-click Borrow to Display 1 + Auto-Return floating HUD</li>
+          <li data-i18n="p_4">30 FPS live zoom lightbox + visual Zero-Trust whitelist UI</li>
+          <li data-i18n="p_5">Feishu, WeCom, Bark &amp; Webhook alerts</li>
+          <li data-i18n="p_6">Offline Ed25519 license key (up to 3 personal Macs)</li>
+        </ul>
+        <a class="btn btn-primary price-btn" href="mailto:support@yangzhengxu.com?subject=AgentDock%20Pro%20Early-Bird%20Access%20(%2429%20%2F%20%C2%A5199)" data-i18n="p_btn">Reserve Early-Bird via Email</a>
+        <div class="checkout-note" data-i18n="p_note">Self-serve checkout opening soon · Email support@yangzhengxu.com</div>
+      </div>
+
+      <!-- Team -->
+      <div class="price-card">
+        <div class="price-head">
+          <span class="price-name" data-i18n="t_name">AgentDock Team</span>
+          <span class="pill-eb" data-i18n="t_badge">5 Seats</span>
+        </div>
+        <div class="price-num">$99 <span style="font-size:18px;font-weight:500;color:var(--muted);">/ ¥699</span></div>
+        <div class="price-alt" data-i18n="t_sub">One-time payment · 5 offline Pro seats</div>
+        <ul class="price-list">
+          <li data-i18n="t_1">All AgentDock Pro features across 5 seats</li>
+          <li data-i18n="t_2">Independent offline Ed25519 license keys per seat</li>
+          <li data-i18n="t_3">Ideal for multi-Mac-mini labs &amp; engineering teams</li>
+          <li data-i18n="t_4">Zero cloud login or telemetry required</li>
+          <li data-i18n="t_5">Direct email support from the author</li>
+        </ul>
+        <a class="btn btn-secondary price-btn" href="mailto:support@yangzhengxu.com?subject=AgentDock%20Team%205-Seat%20License%20(%2499%20%2F%20%C2%A5699)" data-i18n="t_btn">Contact via Email (Coming Soon)</a>
+        <div class="checkout-note" data-i18n="t_note">Self-serve checkout opening soon · Email support@yangzhengxu.com</div>
+      </div>
+    </div>
+
+    <div class="trust-strip">
+      <span><strong data-i18n="tr_refund_t">14-Day Refund Policy:</strong> <span data-i18n="tr_refund_b">Full refund within 14 days, no questions asked.</span></span>
+      <span><strong data-i18n="tr_key_t">Offline License:</strong> <span data-i18n="tr_key_b">Verified locally with Ed25519 — zero cloud lock-in.</span></span>
+      <span><strong data-i18n="tr_sup_t">Support:</strong> <a href="mailto:support@yangzhengxu.com">support@yangzhengxu.com</a></span>
+    </div>
+  </section>
+
+  <!-- LEGAL & POLICIES -->
+  <section id="policies" class="block" style="padding-top:16px;">
+    <div class="sec-head">
+      <h2 data-i18n="pol_heading">Policies &amp; Support</h2>
+      <p data-i18n="pol_sub">Clear terms, local-first privacy, and a straightforward 14-day refund guarantee.</p>
+    </div>
+
+    <div class="grid-3">
+      <div class="legal-card">
+        <div>
+          <h3 data-i18n="pol_priv_t">Privacy Policy</h3>
+          <p data-i18n="pol_priv_b">AgentDock runs 100% locally on your Mac (127.0.0.1 only). No screenshots, keystrokes, or telemetry leave your machine. Offline Ed25519 license checks never phone home.</p>
+        </div>
+        <a href="./privacy.html" data-i18n="pol_read">Read full policy →</a>
+      </div>
+
+      <div class="legal-card">
+        <div>
+          <h3 data-i18n="pol_terms_t">Terms of Service</h3>
+          <p data-i18n="pol_terms_b">AgentDock Core is licensed under Apache-2.0. AgentDock Pro is a commercial macOS desktop app licensed for personal (up to 3 Macs) or 5-seat Team use.</p>
+        </div>
+        <a href="./terms.html" data-i18n="pol_read_t">Read full terms →</a>
+      </div>
+
+      <div class="legal-card">
+        <div>
+          <h3 data-i18n="pol_ref_t">14-Day Refund Policy</h3>
+          <p data-i18n="pol_ref_b">Not happy with AgentDock Pro? Email support@yangzhengxu.com within 14 days of purchase with your receipt for a full, hassle-free refund.</p>
+        </div>
+        <a href="./refund.html" data-i18n="pol_read_r">Read refund policy →</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot-inner">
+    <div>
+      <strong>AgentDock</strong> · <span data-i18n="foot_copy">macOS Multi-Agent Virtual Display Orchestrator</span> ·
+      <a href="mailto:support@yangzhengxu.com">support@yangzhengxu.com</a>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/yangzhengxu41-bit/agentdock" target="_blank" rel="noopener">GitHub Core</a>
+      <a href="./privacy.html" data-i18n="pol_priv_t">Privacy Policy</a>
+      <a href="./terms.html" data-i18n="pol_terms_t">Terms of Service</a>
+      <a href="./refund.html" data-i18n="pol_ref_t">14-Day Refund Policy</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+const STR = {
+  en: {
+    nav_features: 'Features',
+    nav_pricing: 'Pricing',
+    nav_policies: 'Policies',
+    hero_title: 'Give every AI agent its own macOS display.',
+    hero_lead: 'On-demand fixed-UUID virtual displays for macOS GUI agents — strict window & modal fencing, Zero-Trust lease enforcement, and a zero-dependency MCP server so Display 1 always stays yours.',
+    cta_github: 'Get Core on GitHub (Apache-2.0)',
+    cta_pricing: 'See Pro Pricing',
+    demo_cap: '25-second walkthrough: fixed-UUID displays, 0px modal fence, Liquid Glass popover, Borrow & Auto-Return HUD, Zero-Trust leases & MCP.',
+    feat_heading: 'Built for 24/7 multi-agent macOS setups',
+    feat_sub: 'Hard lessons from running Claude, Cursor, and custom GUI automations alongside daily work on one Mac.',
+    f1_tag: 'Fixed Hardware Identity',
+    f1_title: 'Deterministic 1920×1080 Virtual Displays',
+    f1_body: 'Each slot binds a fixed vendorID, productID, and serialNum via CGVirtualDisplay. macOS resolves the exact same Display UUID across hundreds of create/remove cycles — zero ColorSync .icc bloat.',
+    f2_tag: '0.5s Patrol · 0px Tolerance',
+    f2_title: 'Strict Window & Modal Fence',
+    f2_body: 'Main windows, child windows, and cross-PID NSOpenPanel / NSSavePanel file dialogs are fenced strictly inside their assigned virtual display with 0px left-edge tolerance onto Display 1.',
+    f3_tag: 'Gateway-Enforced',
+    f3_title: 'Zero-Trust AI Lease Policy',
+    f3_body: 'Never rely on prompts to remind an agent to clean up. Non-whitelisted callers cannot pin keep_alive=true or pass idle_timeout_s=0; escalation attempts return HTTP 403 and idle slots auto-reclaim in 30 minutes.',
+    f4_tag: 'Zero Dependencies',
+    f4_title: '1-Block stdio MCP Server',
+    f4_body: 'Connect Claude Desktop, Cursor, Windsurf, Codex, or your own scripts over standard stdio MCP or localhost HTTP (127.0.0.1:18765), built on top of the cua-driver daemon for Accessibility & input.',
+    pro_title: '30 FPS live zoom + 0ms Borrow to Display 1',
+    pro_desc: 'macOS has one Key Window and one IME engine — simulated clicking inside a PiP preview never feels native. AgentDock Pro skips fragile fake clicks completely and requires zero Accessibility permission of its own.',
+    pro_li1: 'Native macOS Liquid Glass menu-bar popover showing only active slots at exact app aspect ratios.',
+    pro_li2: '1-click Borrow to Display 1 brings the real app window to your main screen; switch away and it auto-returns.',
+    pro_li3: 'Moderate centered 30 FPS live zoom lightbox — press Esc or click outside to dismiss instantly.',
+    pro_li4: 'Offline RFC 8032 Ed25519 license key (no cloud account, no DRM phone-home) + Feishu, WeCom, Bark & Webhook alerts.',
+    price_heading: 'Simple, one-time software pricing',
+    price_sub: 'Free Apache-2.0 open-source Core, or a lifetime offline Pro license with no subscription lock-in.',
+    c_sub: 'Free & open-source forever',
+    c_1: 'Fixed-UUID 1920×1080 virtual displays (up to 2 concurrent)',
+    c_2: 'Strict 0.5s window & modal fence (0px leak)',
+    c_3: 'Tiered input router + 800ms human-idle deference',
+    c_4: 'Zero-Trust AI lease policy & auto-reclaim',
+    c_5: 'Zero-dependency stdio MCP Server + HTTP API',
+    c_btn: 'Download on GitHub',
+    c_note: 'Source code & install script on GitHub',
+    p_badge: 'Early-Bird Lifetime',
+    p_sub: 'One-time payment · Regular $39 / ¥268',
+    p_1: 'Everything in Core + up to 8 concurrent virtual displays',
+    p_2: 'Native macOS Liquid Glass menu-bar popover & live previews',
+    p_3: '1-click Borrow to Display 1 + Auto-Return floating HUD',
+    p_4: '30 FPS live zoom lightbox + visual Zero-Trust whitelist UI',
+    p_5: 'Feishu, WeCom, Bark & Webhook alerts',
+    p_6: 'Offline Ed25519 license key (up to 3 personal Macs)',
+    p_btn: 'Reserve Early-Bird via Email',
+    p_note: 'Self-serve checkout opening soon · Email support@yangzhengxu.com',
+    t_name: 'AgentDock Team',
+    t_badge: '5 Seats',
+    t_sub: 'One-time payment · 5 offline Pro seats',
+    t_1: 'All AgentDock Pro features across 5 seats',
+    t_2: 'Independent offline Ed25519 license keys per seat',
+    t_3: 'Ideal for multi-Mac-mini labs & engineering teams',
+    t_4: 'Zero cloud login or telemetry required',
+    t_5: 'Direct email support from the author',
+    t_btn: 'Contact via Email (Coming Soon)',
+    t_note: 'Self-serve checkout opening soon · Email support@yangzhengxu.com',
+    tr_refund_t: '14-Day Refund Policy:',
+    tr_refund_b: 'Full refund within 14 days, no questions asked.',
+    tr_key_t: 'Offline License:',
+    tr_key_b: 'Verified locally with Ed25519 — zero cloud lock-in.',
+    tr_sup_t: 'Support:',
+    pol_heading: 'Policies & Support',
+    pol_sub: 'Clear terms, local-first privacy, and a straightforward 14-day refund guarantee.',
+    pol_priv_t: 'Privacy Policy',
+    pol_priv_b: 'AgentDock runs 100% locally on your Mac (127.0.0.1 only). No screenshots, keystrokes, or telemetry leave your machine. Offline Ed25519 license checks never phone home.',
+    pol_terms_t: 'Terms of Service',
+    pol_terms_b: 'AgentDock Core is licensed under Apache-2.0. AgentDock Pro is a commercial macOS desktop app licensed for personal (up to 3 Macs) or 5-seat Team use.',
+    pol_ref_t: '14-Day Refund Policy',
+    pol_ref_b: 'Not happy with AgentDock Pro? Email support@yangzhengxu.com within 14 days of purchase with your receipt for a full, hassle-free refund.',
+    pol_read: 'Read full policy →',
+    pol_read_t: 'Read full terms →',
+    pol_read_r: 'Read refund policy →',
+    foot_copy: 'macOS Multi-Agent Virtual Display Orchestrator',
+  },
+  zh: {
+    nav_features: '核心特性',
+    nav_pricing: '定价方案',
+    nav_policies: '条款与退款',
+    hero_title: '给 Mac 上的每个 AI 分配独立虚拟屏',
+    hero_lead: '按需创建固定硬件 UUID 的 macOS 虚拟屏，严格四边与文件弹窗围栏、网关层零信任租约与零依赖 MCP Server——让主屏 Display 1 永远属于你。',
+    cta_github: '前往 GitHub 获取 Core（Apache-2.0）',
+    cta_pricing: '查看 Pro 定价',
+    demo_cap: '25 秒完整演示：固定 UUID 虚拟屏、0px 弹窗围栏、液态毛玻璃浮窗、一键借出与自动归位、零信任拦截与 MCP。',
+    feat_heading: '专为 Mac / Mac mini 长期多智能体协作打造',
+    feat_sub: '源于 24/7 并行运行 Claude、Cursor 与自动化任务的真实踩坑与工程沉淀。',
+    f1_tag: '固定硬件标识',
+    f1_title: '确定性 1920×1080 虚拟屏',
+    f1_body: '每槽位通过 CGVirtualDisplay 绑定固定 vendorID / productID / serialNum，反复建删数百次 macOS 仍识别为同一个 Display UUID，彻底杜绝 ColorSync .icc 无限膨胀。',
+    f2_tag: '0.5s 巡逻 · 0px 容差',
+    f2_title: '严格窗口与弹窗围栏',
+    f2_body: '主窗、子窗以及跨进程 NSOpenPanel / NSSavePanel 文件选择弹窗全部锁定在所属虚拟屏内，左边界 0px 容差，绝不探入主屏抢焦点。',
+    f3_tag: '网关层硬拦截',
+    f3_title: '零信任 AI 租约引擎',
+    f3_body: '不靠提示词赌 AI 自觉释放。非白名单外部 AI 申请 keep_alive=true 自动降级临时租约、提权直返 HTTP 403，传 idle_timeout_s=0 强制钳位，闲置 30 分钟自动收回。',
+    f4_tag: '零外部依赖',
+    f4_title: '一行 JSON 接入 stdio MCP',
+    f4_body: '直接接入 Claude Desktop、Cursor、Windsurf、Codex 或任意脚本（标准 stdio MCP 与本机 127.0.0.1:18765 HTTP 网关），底层复用 cua-driver 权限守护进程。',
+    pro_title: '30 FPS 放大实时看 + 0ms 借出到主屏',
+    pro_desc: 'macOS 单会话只有 1 个 Key Window 与 1 个输入法引擎，画中画里模拟点击永远不可能等同原生。AgentDock Pro 彻底舍弃假点击，且自身无需辅助功能权限。',
+    pro_li1: '原生 macOS 液态毛玻璃菜单栏浮窗，仅展示运行中卡片，按软件真实比例零黑边预览。',
+    pro_li2: '一键「借出到主屏」0ms 拉真窗口原生操控，切回其他软件自动归位回虚拟屏。',
+    pro_li3: '克制居中的 30 FPS 实时放大窗，按 Esc 或点外围暗罩秒退，绝不误触借出。',
+    pro_li4: '纯离线 RFC 8032 Ed25519 授权码（不联网、无云端登录）+ 飞书 / 企微 / Bark / Webhook 告警。',
+    price_heading: '清晰透明的一次性买断定价',
+    price_sub: 'Core 遵循 Apache-2.0 永久免费开源；Pro 提供买断制纯离线授权，无订阅绑架。',
+    c_sub: '永久免费开源',
+    c_1: '固定 UUID 1920×1080 虚拟屏（最多 2 并发）',
+    c_2: '严格 0.5s 窗口与弹窗围栏（0px 越界）',
+    c_3: '分层输入路由 + 800ms 人类空闲让行锁',
+    c_4: '零信任 AI 租约引擎与自动回收',
+    c_5: '零依赖 stdio MCP Server + 本地 HTTP API',
+    c_btn: '前往 GitHub 下载',
+    c_note: '完整源码与安装脚本托管于 GitHub',
+    p_badge: '早鸟买断',
+    p_sub: '一次性买断 · 正价 $39 / ¥268',
+    p_1: '包含 Core 全部能力 + 最多 8 并发虚拟屏',
+    p_2: '原生液态毛玻璃菜单栏浮窗与真实比例预览',
+    p_3: '一键借出到主屏 + 切走自动归位灵动条',
+    p_4: '30 FPS 放大实时看 + 零信任可视化白名单管理',
+    p_5: '飞书 / 企微 / Bark / Webhook 多通道告警',
+    p_6: '纯离线 Ed25519 授权码（最多 3 台个人 Mac）',
+    p_btn: '邮件预约早鸟版',
+    p_note: '自助收款页即将开放 · 联系 support@yangzhengxu.com',
+    t_name: 'AgentDock Team',
+    t_badge: '5 席位',
+    t_sub: '一次性买断 · 5 个独立 Pro 离线授权',
+    t_1: '包含 5 席位完整 AgentDock Pro 能力',
+    t_2: '每席位独立纯离线 Ed25519 授权码',
+    t_3: '适合多台 Mac mini 集群与小型研发团队',
+    t_4: '无需云端账号，零遥测上报',
+    t_5: '作者直接邮件技术支持',
+    t_btn: '邮件联系团队授权（敬请期待）',
+    t_note: '自助收款页即将开放 · 联系 support@yangzhengxu.com',
+    tr_refund_t: '14 天退款保障：',
+    tr_refund_b: '购买后 14 天内不满意无条件全额退款。',
+    tr_key_t: '纯离线授权：',
+    tr_key_b: '本机 Ed25519 验签，不依赖任何云服务。',
+    tr_sup_t: '技术支持：',
+    pol_heading: '隐私、条款与退款政策',
+    pol_sub: '本地优先隐私保护、清晰授权边界与透明 14 天退款承诺。',
+    pol_priv_t: '隐私政策',
+    pol_priv_b: 'AgentDock 100% 运行在你的本机 Mac（仅监听 127.0.0.1），绝不上传截屏、按键或遥测数据；离线 Ed25519 验签全程不联网。',
+    pol_terms_t: '服务条款',
+    pol_terms_b: 'Core 遵循 Apache-2.0 协议开源；Pro 为商业桌面软件，提供个人（最多 3 台自有 Mac）与 5 席团队买断授权。',
+    pol_ref_t: '14 天退款政策',
+    pol_ref_b: '购买 AgentDock Pro 后 14 天内如不满意，发送订单凭证至 support@yangzhengxu.com 即可全额退款。',
+    pol_read: '查看完整隐私政策 →',
+    pol_read_t: '查看完整服务条款 →',
+    pol_read_r: '查看完整退款政策 →',
+    foot_copy: 'macOS 多智能体虚拟屏编排器',
+  }
+};
+
+let currentLang = 'en';
+const toggleBtn = document.getElementById('lang-toggle');
+function applyLang(lang) {
+  currentLang = lang;
+  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const k = el.getAttribute('data-i18n');
+    if (STR[lang][k]) el.textContent = STR[lang][k];
+  });
+  toggleBtn.textContent = lang === 'en' ? '中文' : 'EN';
+}
+toggleBtn.addEventListener('click', () => applyLang(currentLang === 'en' ? 'zh' : 'en'));
+</script>
+</body>
+</html>
