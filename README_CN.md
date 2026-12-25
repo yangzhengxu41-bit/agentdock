@@ -4,7 +4,7 @@
 
 AgentDock 是一个基于 **Apache-2.0** 协议的 macOS 多智能体 GUI 编排网关。它按需创建固定硬件标识的 `1920×1080` 虚拟显示器，将受控软件主窗、子窗与打开/保存弹窗牢牢围栏在各自屏幕内，内置零依赖 **MCP Server**（无缝接入 Claude Desktop / Cursor / Windsurf / Codex / Antigravity），并通过 **零信任 AI 租约策略** 彻底防止任何 AI 偷偷占坑不释放。
 
-[English README](./README.md) · [贡献指南](./CONTRIBUTING.md) · [商标说明](./TRADEMARKS.md) · [安全说明](./SECURITY.md)
+[官方网站](https://agentdock.yangzhengxu.com) · [爱发电主页](https://afdian.com/a/agentdock) · [English README](./README.md) · [贡献指南](./CONTRIBUTING.md) · [商标说明](./TRADEMARKS.md) · [安全说明](./SECURITY.md)
 
 ---
 

@@ -4,7 +4,7 @@
 
 AgentDock is an Apache-2.0 multi-agent GUI orchestrator for macOS. It creates deterministic, fixed-identity virtual displays on demand, fences every app window and modal dialog inside its assigned slot, exposes a zero-dependency **MCP Server** (Claude Desktop, Cursor, Windsurf, Codex, Antigravity), and enforces a **Zero-Trust AI Lease Policy** so no agent can silently hoard a permanent virtual display.
 
-[Website](https://agentdock.yangzhengxu.com) · [中文文档](./README_CN.md) · [Contributing](./CONTRIBUTING.md) · [Trademarks](./TRADEMARKS.md) · [Security](./SECURITY.md)
+[Website](https://agentdock.yangzhengxu.com) · [中文文档](./README_CN.md) · [爱发电 (CN)](https://afdian.com/a/agentdock) · [Contributing](./CONTRIBUTING.md) · [Trademarks](./TRADEMARKS.md) · [Security](./SECURITY.md)
 
 <p align="center">
   <img src="./assets/agentdock-demo-25s-en.gif" alt="AgentDock 25-second demo: fixed-UUID macOS virtual displays, 0px window & modal fence, Liquid Glass popover, Borrow & Auto-Return HUD, Zero-Trust leases, and stdio MCP" width="900" />
