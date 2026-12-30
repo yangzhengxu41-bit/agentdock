@@ -16,6 +16,12 @@ from pgo.cua_client import CuaDriverError, CuaMCPClient
 from pgo.fixed_display import FixedSerialDisplayManager
 from pgo.license import LicenseManager
 from pgo.lock_manager import GlobalLeaseManager
+from pgo.macos_windows import (
+    get_main_display_bounds as _default_get_main_display_bounds,
+    hide_app_pid as _default_hide_app_pid,
+    is_app_hidden as _default_is_app_hidden,
+    unhide_app_pid as _default_unhide_app_pid,
+)
 from pgo.policy import LeasePolicyEngine
 from pgo.models import (
     ActRequest,
@@ -123,8 +129,37 @@ class ParallelGUIOrchestrator:
         empty_display_grace_s: float = 180.0,
         protected_close_apps: set[str] | frozenset[str] | None = None,
         pid_alive_fn: Callable[[int], bool] | None = None,
+        hide_app_fn: Callable[[int], bool] | None = None,
+        unhide_app_fn: Callable[[int], bool] | None = None,
+        is_app_hidden_fn: Callable[[int], bool] | None = None,
+        main_display_bounds_fn: Callable[[], tuple[float, float, float, float]] | None = None,
+        release_stow_settle_s: float | None = None,
     ) -> None:
         self.cua = CuaMCPClient(socket_path=cua_socket_path)
+        _custom_pid_probe = pid_alive_fn is not None
+        self._hide_app: Callable[[int], bool] = (
+            hide_app_fn
+            if hide_app_fn is not None
+            else ((lambda _pid: False) if _custom_pid_probe else _default_hide_app_pid)
+        )
+        self._is_app_hidden: Callable[[int], bool] = (
+            is_app_hidden_fn
+            if is_app_hidden_fn is not None
+            else ((lambda _pid: False) if _custom_pid_probe else _default_is_app_hidden)
+        )
+        self._unhide_app: Callable[[int], bool] = (
+            unhide_app_fn
+            if unhide_app_fn is not None
+            else ((lambda _pid: False) if _custom_pid_probe else _default_unhide_app_pid)
+        )
+        self._get_main_display_bounds: Callable[[], tuple[float, float, float, float]] = (
+            main_display_bounds_fn or _default_get_main_display_bounds
+        )
+        self._release_stow_settle_s = (
+            max(0.0, float(release_stow_settle_s))
+            if release_stow_settle_s is not None
+            else (0.0 if _custom_pid_probe else 0.15)
+        )
         resolved_fixed_display: FixedSerialDisplayManager | None = fixed_display
         if resolved_fixed_display is None and display_backend == "fixed_serial":
             cand = FixedSerialDisplayManager()
@@ -158,6 +193,9 @@ class ParallelGUIOrchestrator:
             self.slot_pool,
             patrol_interval_s=patrol_interval_s,
             pause_predicate=lambda: self.lease_manager.foreground_lock.is_locked,
+            is_app_hidden_fn=self._is_app_hidden,
+            unhide_app_fn=self._unhide_app,
+            main_display_bounds_fn=self._get_main_display_bounds,
         )
         self.router = TieredInputRouter(
             self.cua,
@@ -274,26 +312,28 @@ class ParallelGUIOrchestrator:
         self._slots_ever_bound.discard(slot.slot_id)
         return slot
 
-    async def _close_or_protect_bound_pid(self, slot: SlotInfo, pid: int) -> None:
-        """Close a bound app on release unless it is protected or has windows outside this slot.
+    async def _inspect_pid_windows(
+        self, slot: SlotInfo, pid: int
+    ) -> tuple[set[str], list[dict[str, Any]], bool]:
+        """Inspect live windows for `pid` to distinguish in-slot windows from external ones.
 
-        - Shared PID across multiple PGO slots -> skip completely.
-        - Has visible layer-0 windows outside this slot (e.g., user's primary display) -> skip Cmd+Q & Cmd+H.
-        - Protected everyday app (Chrome, Photos, ChatGPT, WeChat, Finder, etc.) with no external windows ->
-          never Cmd+Q; send Cmd+H to hide cleanly so it stays alive without popping onto Display 1.
-        - Dedicated one-off utility app with only this slot's windows -> Cmd+Q as requested.
+        Returns `(app_names, visible_slot_windows, has_external_window)`.
+        Tiny helper/tooltip surfaces (< 80x50) and off-screen windows are ignored when
+        detecting external windows so Chromium helper windows never suppress stowing.
         """
-        if not slot.task_session or self.window_fence.is_shared_pid(pid):
-            return
-
         bound_wids = set(slot.bound_windows.get(pid, []))
         app_names: set[str] = set()
+        visible_slot_windows: list[dict[str, Any]] = []
         has_external_window = False
         try:
             res = await self.cua.call_tool(
                 "list_windows", {"pid": pid, "session": slot.task_session}
             )
-            windows = res["structured"].get("windows", []) if isinstance(res.get("structured"), dict) else []
+            windows = (
+                res["structured"].get("windows", [])
+                if isinstance(res.get("structured"), dict)
+                else []
+            )
             for w in windows:
                 if not isinstance(w, dict):
                     continue
@@ -302,12 +342,240 @@ class ParallelGUIOrchestrator:
                     app_names.add(aname)
                 if int(w.get("layer", 0) or 0) != 0:
                     continue
-                wid = w.get("window_id")
-                is_on_screen = w.get("is_on_screen", True)
-                if wid is not None and is_on_screen and int(wid) not in bound_wids:
+                wid_raw = w.get("window_id")
+                if wid_raw is None:
+                    continue
+                wid = int(wid_raw)
+                is_on_screen = bool(w.get("is_on_screen", True))
+                if not is_on_screen:
+                    continue
+                wb = w.get("bounds") or w.get("frame") or {}
+                bw = float(wb.get("width", wb.get("w", 0)) or 0)
+                bh = float(wb.get("height", wb.get("h", 0)) or 0)
+                bx = float(wb.get("x", 0) or 0)
+                by = float(wb.get("y", 0) or 0)
+
+                in_slot_bounds = False
+                if slot.bounds is not None and bw > 0 and bh > 0:
+                    cx, cy = bx + bw / 2.0, by + bh / 2.0
+                    in_slot_bounds = (
+                        slot.bounds.x <= cx <= slot.bounds.x + slot.bounds.width
+                        and slot.bounds.y <= cy <= slot.bounds.y + slot.bounds.height
+                    )
+
+                if wid in bound_wids or in_slot_bounds:
+                    visible_slot_windows.append(w)
+                elif (bw == 0 and bh == 0) or (bw >= 80 and bh >= 50):
                     has_external_window = True
         except Exception as exc:
-            logger.debug("list_windows before close_apps failed for pid=%s: %s", pid, exc)
+            logger.debug("list_windows before release failed for pid=%s: %s", pid, exc)
+        return app_names, visible_slot_windows, has_external_window
+
+    async def _minimize_window_background(self, slot: SlotInfo, pid: int, wid: int) -> bool:
+        """Minimize a single window via its native AXMinimizeButton without stealing focus.
+
+        Strictly matches `subrole == 'AXMinimizeButton'` so it can never click Close or Zoom.
+        """
+        if not slot.task_session:
+            return False
+        try:
+            obs = await self.cua.call_tool(
+                "get_window_state",
+                {
+                    "pid": pid,
+                    "window_id": wid,
+                    "include_screenshot": False,
+                    "include_accessibility_tree": True,
+                    "tree_format": "elements",
+                    "max_depth": 2,
+                    "max_elements": 20,
+                    "session": slot.task_session,
+                },
+                timeout=4.0,
+            )
+        except Exception as exc:
+            logger.debug("get_window_state for minimize failed pid=%s wid=%s: %s", pid, wid, exc)
+            return False
+
+        sc = obs.get("structured") if isinstance(obs, dict) else None
+        elements = sc.get("elements", []) if isinstance(sc, dict) else []
+        min_token: str | None = None
+        for el in elements:
+            if not isinstance(el, dict):
+                continue
+            if el.get("subrole") == "AXMinimizeButton" and el.get("enabled", True) is not False:
+                tok = el.get("element_token")
+                if tok:
+                    min_token = str(tok)
+                    break
+        if not min_token:
+            return False
+
+        try:
+            res = await self.cua.call_tool(
+                "click",
+                {
+                    "pid": pid,
+                    "window_id": wid,
+                    "element_token": min_token,
+                    "delivery_mode": "background",
+                    "session": slot.task_session,
+                },
+                timeout=4.0,
+            )
+            ok = bool(res.get("ok"))
+            if ok:
+                logger.info(
+                    "Minimized single slot window pid=%s wid=%s on %s release via AXMinimizeButton",
+                    pid,
+                    wid,
+                    slot.slot_id,
+                )
+            return ok
+        except Exception as exc:
+            logger.debug("AXMinimizeButton click failed pid=%s wid=%s: %s", pid, wid, exc)
+            return False
+
+    async def _park_windows_on_main_centered(
+        self,
+        slot: SlotInfo,
+        pid: int,
+        target_wins: list[dict[str, Any]],
+        *,
+        retries: int = 2,
+    ) -> bool:
+        """Move `target_wins` cleanly centered inside Display 1 safe bounds.
+
+        Safe to call while `pid` is already hidden (zero flash on Display 1) so that when
+        the virtual display is torn down or the user later clicks the Dock icon, the window
+        never gets clamped onto another virtual display (e.g. Display 2 / WeChat slot).
+        """
+        if not slot.task_session or not target_wins:
+            return False
+        mx, my, mw, mh = self._get_main_display_bounds()
+        max_w = max(320.0, min(mw - 120.0, 1440.0))
+        max_h = max(240.0, min(mh - 140.0, 900.0))
+        moved_any = False
+        for idx, w in enumerate(target_wins):
+            wid = int(w["window_id"])
+            wb = w.get("bounds") or w.get("frame") or {}
+            geom = self.window_fence._window_geometry.get(wid)
+            raw_w = float(wb.get("width", wb.get("w", 0)) or (geom[2] if geom else 1280.0))
+            raw_h = float(wb.get("height", wb.get("h", 0)) or (geom[3] if geom else 820.0))
+            pw = int(round(max(320.0, min(raw_w, max_w))))
+            ph = int(round(max(240.0, min(raw_h, max_h))))
+            offset = idx * 28
+            px = int(round(mx + max(40.0, (mw - pw) / 2.0) + offset))
+            py = int(round(my + max(48.0, (mh - ph) / 2.0) + offset))
+            moved = await self.window_fence._move_window_with_retry(
+                pid=pid,
+                window_id=wid,
+                x=px,
+                y=py,
+                width=pw,
+                height=ph,
+                session=slot.task_session,
+                retries=retries,
+            )
+            if moved:
+                moved_any = True
+        return moved_any
+
+    async def _stow_bound_pid(
+        self, slot: SlotInfo, pid: int, *, shared_pids: set[int]
+    ) -> bool:
+        """Plan A silent stow before virtual display teardown (never quits apps or loses tabs).
+
+        - Shared PID across multiple active slots -> skip completely.
+        - No visible external windows outside this slot -> native `NSRunningApplication.hide()`
+          (zero focus steal, zero menu flicker), then pre-park hidden window coordinates
+          centered on Display 1 so clicking the Dock icon later opens on Display 1 (never Display 2).
+        - App also has visible window(s) on Display 1 -> never hide the app; minimize ONLY
+          the window(s) belonging to this slot into the Dock.
+        """
+        if not slot.task_session or pid in shared_pids or not self._pid_alive(pid):
+            return False
+
+        app_names, visible_slot_windows, has_external_window = await self._inspect_pid_windows(
+            slot, pid
+        )
+        if not visible_slot_windows:
+            return False
+
+        if not has_external_window:
+            if self._hide_app(pid):
+                parked = await self._park_windows_on_main_centered(
+                    slot, pid, visible_slot_windows, retries=2
+                )
+                logger.info(
+                    "Stowed pid=%s (%s) on %s release via native app hide (no external windows, parked_on_main=%s)",
+                    pid,
+                    sorted(app_names) or "unknown",
+                    slot.slot_id,
+                    parked,
+                )
+                return True
+
+        minimized_any = False
+        for w in visible_slot_windows:
+            wid = int(w["window_id"])
+            if await self._minimize_window_background(slot, pid, wid):
+                minimized_any = True
+        return minimized_any
+
+    async def _handoff_pid_windows_to_main(
+        self, slot: SlotInfo, pid: int, *, shared_pids: set[int]
+    ) -> bool:
+        """Cleanly center a slot's window(s) inside Display 1 before tearing down the virtual display."""
+        if not slot.task_session or pid in shared_pids or not self._pid_alive(pid):
+            return False
+
+        _, visible_slot_windows, _ = await self._inspect_pid_windows(slot, pid)
+        target_wins = visible_slot_windows
+        if not target_wins:
+            target_wins = [
+                {"window_id": wid, "bounds": {}} for wid in slot.bound_windows.get(pid, [])
+            ]
+        if not target_wins:
+            return False
+
+        moved_any = await self._park_windows_on_main_centered(
+            slot, pid, target_wins, retries=3
+        )
+        if moved_any:
+            try:
+                await self.cua.call_tool(
+                    "bring_to_front", {"pid": pid, "session": slot.task_session}
+                )
+            except Exception:
+                pass
+        return moved_any
+
+    async def _close_or_protect_bound_pid(
+        self,
+        slot: SlotInfo,
+        pid: int,
+        *,
+        shared_pids: set[int] | None = None,
+        stow_windows: bool = True,
+    ) -> bool:
+        """Close a bound app on release unless it is protected or has windows outside this slot.
+
+        - Shared PID across multiple PGO slots -> skip completely.
+        - Has visible layer-0 windows outside this slot (e.g., user's primary display) ->
+          skip Cmd+Q & Cmd+H; if `stow_windows=True`, minimize ONLY this slot's window(s).
+        - Protected everyday app (Chrome, Photos, ChatGPT, WeChat, Finder, etc.) with no external
+          windows -> never Cmd+Q; hide cleanly via native `NSRunningApplication.hide()` (fallback
+          Cmd+H) so it stays alive without popping onto Display 1.
+        - Dedicated one-off utility app with only this slot's windows -> Cmd+Q as requested.
+        """
+        is_shared = (pid in shared_pids) if shared_pids is not None else self.window_fence.is_shared_pid(pid)
+        if not slot.task_session or is_shared:
+            return False
+
+        app_names, visible_slot_windows, has_external_window = await self._inspect_pid_windows(
+            slot, pid
+        )
 
         is_protected_app = any(
             (name in self.protected_close_apps)
@@ -321,37 +589,71 @@ class ParallelGUIOrchestrator:
                 sorted(app_names) or "unknown",
                 slot.slot_id,
             )
-            return
+            if stow_windows and visible_slot_windows:
+                minimized_any = False
+                for w in visible_slot_windows:
+                    if await self._minimize_window_background(slot, pid, int(w["window_id"])):
+                        minimized_any = True
+                return minimized_any
+            return False
 
         if is_protected_app:
             logger.info(
-                "Protected app pid=%s (%s) on %s release: hiding (Cmd+H) instead of quitting (Cmd+Q)",
+                "Protected app pid=%s (%s) on %s release: hiding instead of quitting (Cmd+Q)",
                 pid,
                 sorted(app_names),
                 slot.slot_id,
             )
+            if self._hide_app(pid):
+                if visible_slot_windows:
+                    await self._park_windows_on_main_centered(
+                        slot, pid, visible_slot_windows, retries=2
+                    )
+                return True
             try:
                 await self.cua.call_tool(
                     "hotkey", {"pid": pid, "keys": ["cmd", "h"], "session": slot.task_session}
                 )
+                return True
             except Exception:
-                pass
-            return
+                return False
 
         try:
             await self.cua.call_tool(
                 "hotkey", {"pid": pid, "keys": ["cmd", "q"], "session": slot.task_session}
             )
+            return True
         except Exception:
-            pass
+            return False
 
     async def release_slot(self, req: ReleaseSlotRequest) -> SlotInfo:
         slot = self.slot_pool.get_slot(req.slot_id)
-        if req.close_apps and slot.task_session:
-            for pid in list(slot.bound_pids):
-                await self._close_or_protect_bound_pid(slot, pid)
+        bound_pids = list(slot.bound_pids)
+        shared_pids = {pid for pid in bound_pids if self.window_fence.is_shared_pid(pid)}
+
+        # Clear fence bindings BEFORE stowing/handoff so the 0.5s patrol loop never fights us
         self.window_fence.set_slot_peeked(req.slot_id, False)
         self.window_fence.clear_slot_bindings(req.slot_id)
+
+        stowed_or_closed = False
+        if slot.task_session and bound_pids:
+            if req.close_apps:
+                for pid in bound_pids:
+                    if await self._close_or_protect_bound_pid(
+                        slot, pid, shared_pids=shared_pids, stow_windows=req.stow_windows
+                    ):
+                        stowed_or_closed = True
+            elif req.handoff_to_main:
+                for pid in bound_pids:
+                    await self._handoff_pid_windows_to_main(slot, pid, shared_pids=shared_pids)
+            elif req.stow_windows:
+                for pid in bound_pids:
+                    if await self._stow_bound_pid(slot, pid, shared_pids=shared_pids):
+                        stowed_or_closed = True
+
+        if stowed_or_closed and self._release_stow_settle_s > 0:
+            await asyncio.sleep(self._release_stow_settle_s)
+
         self.takeover.record_success(req.slot_id)
         self._thumb_cache.pop(req.slot_id, None)
         self._slots_ever_bound.discard(req.slot_id)
@@ -556,6 +858,50 @@ class ParallelGUIOrchestrator:
                 logger.warning("Abort release for %s failed: %s", ticket.slot_id, exc)
         return ticket
 
+    async def _resolve_live_primary_window(self, slot: SlotInfo, pid: int) -> int | None:
+        """Return a live layer-0 primary window_id for `pid`, pruning any closed stale wids."""
+        if not slot.task_session:
+            return None
+        wids = list(slot.bound_windows.get(pid, []))
+        try:
+            lw = await self.cua.call_tool(
+                "list_windows", {"pid": pid, "session": slot.task_session}, timeout=4.0
+            )
+            windows = (
+                lw["structured"].get("windows", [])
+                if isinstance(lw.get("structured"), dict)
+                else []
+            )
+        except Exception:
+            return wids[0] if wids else None
+
+        live_layer0 = [
+            w
+            for w in windows
+            if isinstance(w, dict)
+            and w.get("window_id")
+            and int(w.get("layer", 0) or 0) == 0
+            and w.get("is_on_screen", False)
+        ]
+        if not live_layer0:
+            return wids[0] if wids else None
+
+        from pgo.window_fence import _primary_window_rank
+
+        ranked = sorted(
+            live_layer0,
+            key=lambda w: _primary_window_rank(w, owned_wids=set()),
+            reverse=True,
+        )
+        ordered_live_wids = [int(w["window_id"]) for w in ranked]
+        if ordered_live_wids != wids:
+            await self.slot_pool.sync_pid_windows(slot.slot_id, pid, ordered_live_wids)
+            for old_wid in set(wids) - set(ordered_live_wids):
+                self.window_fence._window_to_slot.pop(old_wid, None)
+            for live_wid in ordered_live_wids:
+                self.window_fence._window_to_slot[live_wid] = slot.slot_id
+        return ordered_live_wids[0]
+
     async def capture_slot_thumbnail(self, slot_id: str) -> bytes | None:
         """Capture a non-intrusive display_only PNG thumbnail for dashboard display.
 
@@ -601,12 +947,13 @@ class ParallelGUIOrchestrator:
             wid = wids[0]
 
             tmp = Path(tempfile.gettempdir()) / f"pgo-thumb-{slot_id}.png"
-            try:
-                res = await self.cua.call_tool(
+
+            async def _grab(target_wid: int) -> dict[str, Any]:
+                return await self.cua.call_tool(
                     "get_window_state",
                     {
                         "pid": pid,
-                        "window_id": wid,
+                        "window_id": target_wid,
                         "include_accessibility_tree": False,
                         "display_only": True,
                         "include_screenshot": True,
@@ -615,11 +962,27 @@ class ParallelGUIOrchestrator:
                     },
                     timeout=self._thumb_timeout_s,
                 )
+
+            try:
+                res = await _grab(wid)
+                if not res.get("ok"):
+                    # Stale/closed primary window (e.g. closed image viewer) -> prune & retry live window
+                    live_wid = await self._resolve_live_primary_window(slot, pid)
+                    if live_wid is not None and live_wid != wid:
+                        wid = live_wid
+                        res = await _grab(wid)
             except (CuaDriverError, TimeoutError, Exception) as exc:
-                logger.warning("Thumbnail capture degraded for %s: %s", slot_id, exc)
-                if cached:
-                    return cached[1]
-                raise ThumbnailUnavailableError(f"Thumbnail temporarily unavailable: {exc}") from exc
+                live_wid = await self._resolve_live_primary_window(slot, pid)
+                if live_wid is not None and live_wid != wid:
+                    try:
+                        res = await _grab(live_wid)
+                    except Exception:
+                        res = {"ok": False}
+                else:
+                    logger.warning("Thumbnail capture degraded for %s: %s", slot_id, exc)
+                    if cached:
+                        return cached[1]
+                    raise ThumbnailUnavailableError(f"Thumbnail temporarily unavailable: {exc}") from exc
 
             if res.get("ok") and tmp.exists():
                 data = tmp.read_bytes()
@@ -798,19 +1161,25 @@ class ParallelGUIOrchestrator:
                     self.window_fence.set_slot_peeked(other_sid, False)
         self.window_fence.set_slot_peeked(slot_id, True)
         pid = slot.bound_pids[0]
-        wids = slot.bound_windows.get(pid, [])
-        if not wids:
-            raise RuntimeError(f"Slot {slot_id} has no bound window for pid={pid}")
-        wid = wids[0]
+        wid = await self._resolve_live_primary_window(slot, pid)
+        if wid is None:
+            wids = slot.bound_windows.get(pid, [])
+            if not wids:
+                raise RuntimeError(f"Slot {slot_id} has no bound window for pid={pid}")
+            wid = wids[0]
         # Preserve the window's real dimensions (clamped gently within Display 1) & center cleanly
+        mx, my, mw, mh = self._get_main_display_bounds()
+        max_w = max(320.0, min(mw - 100.0, 1440.0))
+        max_h = max(240.0, min(mh - 100.0, 900.0))
         geom = self.window_fence._window_geometry.get(wid)
         if geom is not None:
-            pw = max(220, min(int(round(geom[2])), 1440))
-            ph = max(180, min(int(round(geom[3])), 900))
+            pw = max(220, min(int(round(geom[2])), int(round(max_w))))
+            ph = max(180, min(int(round(geom[3])), int(round(max_h))))
         else:
-            pw, ph = 1280, 820
-        px = max(60, (1920 - pw) // 2)
-        py = max(60, (1080 - ph) // 2)
+            pw = min(1280, int(round(max_w)))
+            ph = min(820, int(round(max_h)))
+        px = int(round(mx + max(60.0, (mw - pw) / 2.0)))
+        py = int(round(my + max(60.0, (mh - ph) / 2.0)))
         moved = await self.window_fence._move_window_with_retry(
             pid=pid,
             window_id=wid,
@@ -820,6 +1189,10 @@ class ParallelGUIOrchestrator:
             height=ph,
             session=slot.task_session,
             retries=3,
+        )
+        # Also bring over any already-open visible child/viewer windows (e.g. WeChat image viewer)
+        followed_children = await self.window_fence.peek_follow_pid_windows_now(
+            slot_id, pid, exclude_wids={wid}
         )
         try:
             await self.cua.call_tool("bring_to_front", {"pid": pid, "session": slot.task_session})
@@ -835,12 +1208,14 @@ class ParallelGUIOrchestrator:
             "peeked": True,
             "pid": pid,
             "window_id": wid,
+            "followed_children": len(followed_children),
         }
 
     async def unpeek_slot(self, slot_id: str) -> dict[str, Any]:
         """Pro feature: return a peeked slot's windows back into its isolated virtual display."""
         slot = self.slot_pool.get_slot(slot_id)
         self.window_fence.set_slot_peeked(slot_id, False)
+        self._thumb_cache.pop(slot_id, None)
         recalls: list[dict[str, Any]] = []
         for pid in list(slot.bound_pids):
             r, _, _ = await self.window_fence.fence_pid_windows_now(slot_id, pid)

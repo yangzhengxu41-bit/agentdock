@@ -102,6 +102,8 @@ class SlotKeepAliveRequest(BaseModel):
 class ReleaseSlotRequest(BaseModel):
     slot_id: str
     close_apps: bool = False
+    stow_windows: bool = True
+    handoff_to_main: bool = False
 
 
 class BindAppRequest(BaseModel):

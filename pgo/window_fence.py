@@ -17,9 +17,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any
+from typing import Any, Callable
 
 from pgo.cua_client import CuaDriverError, CuaMCPClient
+from pgo.macos_windows import get_main_display_bounds as _default_get_main_display_bounds
+from pgo.macos_windows import is_app_hidden as _default_is_app_hidden
+from pgo.macos_windows import unhide_app_pid as _default_unhide_app_pid
 from pgo.models import DisplayBounds, SlotInfo, SlotState
 from pgo.slot_pool import VirtualDisplaySlotPool
 
@@ -40,11 +43,34 @@ _MODAL_TITLE_EXACT = {
 }
 
 
+_TRANSIENT_VIEWER_TITLES = {
+    "图片和视频",
+    "image and video",
+    "quick look",
+    "快速查看",
+    "预览",
+    "media viewer",
+}
+
+
 def _is_modal_title(title: str) -> bool:
     t = title.strip().lower()
     if not t:
         return False
     return t in _MODAL_TITLE_EXACT or "dialog" in t
+
+
+def _primary_window_rank(w: dict[str, Any], *, owned_wids: set[int]) -> tuple[int, int, int, float]:
+    """Rank candidate layer-0 windows so the real main app window beats transient viewers."""
+    wid = int(w.get("window_id") or 0)
+    title = str(w.get("title") or "").strip().lower()
+    app_name = str(w.get("app_name") or "").strip().lower()
+    b = _extract_bounds(w)
+    area = (b.width * b.height) if b is not None else 0.0
+    is_unowned = 1 if wid not in owned_wids else 0
+    not_viewer = 0 if title in _TRANSIENT_VIEWER_TITLES else 1
+    matches_app = 1 if (title and app_name and (title == app_name or title in ("微信", "wechat"))) else 0
+    return (is_unowned, not_viewer, matches_app, area)
 
 
 def _extract_bounds(win: dict[str, Any]) -> DisplayBounds | None:
@@ -71,6 +97,9 @@ class WindowFence:
         window_margin_px: int = 30,
         pause_predicate: Any = None,
         unmovable_wid_cooldown_s: float = 60.0,
+        is_app_hidden_fn: Callable[[int], bool] | None = None,
+        unhide_app_fn: Callable[[int], bool] | None = None,
+        main_display_bounds_fn: Callable[[], tuple[float, float, float, float]] | None = None,
     ) -> None:
         self.cua = cua
         self.slot_pool = slot_pool
@@ -78,6 +107,9 @@ class WindowFence:
         self.window_margin_px = window_margin_px
         self._pause_predicate = pause_predicate
         self.unmovable_wid_cooldown_s = max(0.0, float(unmovable_wid_cooldown_s))
+        self._is_app_hidden = is_app_hidden_fn or _default_is_app_hidden
+        self._unhide_app = unhide_app_fn or _default_unhide_app_pid
+        self._get_main_display_bounds = main_display_bounds_fn or _default_get_main_display_bounds
 
         # Ownership registries
         self._pid_to_slots: dict[int, set[str]] = {}
@@ -432,6 +464,44 @@ class WindowFence:
             if bundle_id:
                 self._pid_to_bundle[pid] = bundle_id
 
+        # Zero-flash wake for previously stowed/hidden apps:
+        # Pre-move eligible hidden layer-0 window(s) into `slot.bounds` WHILE STILL HIDDEN
+        # before calling `unhide()`, so Display 1 sees 0ms / 0px flash on wake.
+        if self._is_app_hidden(pid):
+            try:
+                lw_hid = await self.cua.call_tool("list_windows", {"pid": pid, "session": session})
+                for hw in lw_hid["structured"].get("windows", []):
+                    hwid = hw.get("window_id")
+                    hlayer = int(hw.get("layer", 0) or 0)
+                    hb = _extract_bounds(hw)
+                    if not hwid or hlayer != 0 or hb is None:
+                        continue
+                    if hb.width < 120 or hb.height < 80:
+                        continue
+                    if not str(hw.get("title") or "").strip() and (hb.width < 400 or hb.height < 300):
+                        continue
+                    if slot.bounds.contains_rect(hb.x, hb.y, hb.width, hb.height):
+                        continue
+                    tw = int(min(window_width or hb.width, slot.bounds.width - 2 * self.window_margin_px))
+                    th = int(min(window_height or hb.height, slot.bounds.height - 2 * self.window_margin_px))
+                    tx = int(slot.bounds.x + self.window_margin_px)
+                    ty = int(slot.bounds.y + self.window_margin_px)
+                    await self._move_window_with_retry(
+                        pid=pid,
+                        window_id=int(hwid),
+                        x=tx,
+                        y=ty,
+                        width=max(200, tw),
+                        height=max(160, th),
+                        session=session,
+                        retries=2,
+                    )
+            except Exception as exc:
+                logger.debug("Pre-move of hidden windows before unhide skipped for pid=%s: %s", pid, exc)
+            if self._unhide_app(pid):
+                logger.info("Unhid previously hidden app pid=%s before binding to %s", pid, slot_id)
+                await asyncio.sleep(0.08)
+
         # Wait for an eligible layer-0 window to become visible & AX-ready
         chosen_win: dict[str, Any] | None = None
         deadline = time.monotonic() + wait_window_timeout_s
@@ -456,14 +526,18 @@ class WindowFence:
             pool_cands = non_modal if non_modal else candidates
 
             # Prefer newly created window when diffing against pre_window_ids
+            owned_set = set(self._window_to_slot.keys())
             new_cands = [w for w in pool_cands if int(w["window_id"]) not in pre_window_ids]
             if new_cands:
-                chosen_win = new_cands[0]
+                chosen_win = max(
+                    new_cands, key=lambda w: _primary_window_rank(w, owned_wids=owned_set)
+                )
                 break
             if pool_cands:
-                # Prefer a window not yet owned by another slot
-                unowned = [w for w in pool_cands if int(w["window_id"]) not in self._window_to_slot]
-                chosen_win = unowned[0] if unowned else pool_cands[0]
+                # Prefer unowned, non-viewer, largest primary app window
+                chosen_win = max(
+                    pool_cands, key=lambda w: _primary_window_rank(w, owned_wids=owned_set)
+                )
                 break
             await asyncio.sleep(0.2)
 
@@ -832,20 +906,126 @@ class WindowFence:
             _quick_watch(), name=f"pgo-post-act-fence-{slot_id}-{pid}"
         )
 
+    async def peek_follow_pid_windows_now(
+        self,
+        slot_id: str,
+        pid: int,
+        *,
+        exclude_wids: set[int] | None = None,
+    ) -> list[dict[str, Any]]:
+        """While a slot is Peeked on Display 1, pull any visible child/viewer windows
+        of `pid` that spawned inside the virtual display onto Display 1 automatically.
+
+        Windows already centered/positioned inside Display 1 are left strictly untouched
+        so the user can freely drag, resize, or arrange them.
+        """
+        if slot_id not in self._peeked_slots:
+            return []
+        slot = self.slot_pool.get_slot(slot_id)
+        if slot.state != SlotState.BOUND or slot.bounds is None or not slot.task_session:
+            return []
+
+        try:
+            lw = await self.cua.call_tool(
+                "list_windows", {"pid": pid, "session": slot.task_session}
+            )
+        except Exception as exc:
+            logger.debug("peek_follow list_windows failed pid=%s: %s", pid, exc)
+            return []
+
+        mx, my, mw, mh = self._get_main_display_bounds()
+        max_w = max(320.0, min(mw - 100.0, 1440.0))
+        max_h = max(240.0, min(mh - 100.0, 960.0))
+        skip_wids = exclude_wids or set()
+        followed: list[dict[str, Any]] = []
+
+        for w in lw["structured"].get("windows", []):
+            wid_raw = w.get("window_id")
+            if not wid_raw:
+                continue
+            wid = int(wid_raw)
+            if wid in skip_wids or self._is_wid_in_cooldown(wid):
+                continue
+            layer = int(w.get("layer", 0) or 0)
+            if layer not in (0, 8):
+                continue
+            if not w.get("is_on_screen", False):
+                continue
+            b = _extract_bounds(w)
+            if b is None or b.width < 120 or b.height < 80:
+                continue
+
+            # If this window is already on Display 1, never interfere with user positioning
+            cx, cy = b.x + b.width / 2.0, b.y + b.height / 2.0
+            on_main_display = (mx <= cx <= mx + mw) and (my <= cy <= my + mh)
+            if on_main_display:
+                continue
+
+            # Window is stranded on the virtual display (or another off-main screen) -> bring to Display 1
+            if wid not in self._window_geometry and slot.bounds is not None:
+                self._remember_window_geometry(wid, slot.bounds, b.x, b.y, b.width, b.height)
+            self._window_to_slot[wid] = slot_id
+            await self.slot_pool.register_binding(slot_id, pid, wid)
+
+            pw = int(round(max(220.0, min(b.width, max_w))))
+            ph = int(round(max(180.0, min(b.height, max_h))))
+            offset = (len(followed) % 4) * 26
+            px = int(round(mx + max(40.0, (mw - pw) / 2.0) + offset))
+            py = int(round(my + max(48.0, (mh - ph) / 2.0) + offset))
+
+            moved = await self._move_window_with_retry(
+                pid=pid,
+                window_id=wid,
+                x=px,
+                y=py,
+                width=pw,
+                height=ph,
+                session=slot.task_session,
+                retries=2,
+            )
+            if not moved and self.unmovable_wid_cooldown_s > 0:
+                self._unmovable_wid_until[wid] = time.monotonic() + self.unmovable_wid_cooldown_s
+                continue
+            if moved:
+                ev = {
+                    "ts": time.time(),
+                    "slot_id": slot_id,
+                    "pid": pid,
+                    "window_id": wid,
+                    "title": w.get("title", ""),
+                    "from": {"x": b.x, "y": b.y, "width": b.width, "height": b.height},
+                    "to": {"x": px, "y": py, "width": pw, "height": ph},
+                }
+                followed.append(ev)
+                logger.info(
+                    "Peek-followed child window onto Display 1 for %s: pid=%s wid=%s title=%r ((%.0f, %.0f) -> (%d, %d))",
+                    slot_id,
+                    pid,
+                    wid,
+                    w.get("title", ""),
+                    b.x,
+                    b.y,
+                    px,
+                    py,
+                )
+        return followed
+
     async def patrol_once(self) -> dict[str, Any]:
-        """Run one pass of anti-escape window check + Layer-8/XPC modal panel fencing."""
+        """Run one pass of anti-escape window check + Layer-8/XPC modal panel fencing + peek child follow."""
         recalls_this_pass: list[dict[str, Any]] = []
         children_this_pass: list[dict[str, Any]] = []
         modals_fenced_this_pass: list[dict[str, Any]] = []
+        peek_followed_this_pass: list[dict[str, Any]] = []
 
-        bound_slots = [
+        all_active_slots = [
             s
             for s in self.slot_pool.list_slots()
             if s.state == SlotState.BOUND
             and s.bounds is not None
             and s.task_session
-            and s.slot_id not in self._peeked_slots
         ]
+        bound_slots = [s for s in all_active_slots if s.slot_id not in self._peeked_slots]
+        peeked_slots = [s for s in all_active_slots if s.slot_id in self._peeked_slots]
 
         # 1. Check every bound PID's windows (main, child, AND same-PID Open/Save/modal dialogs)
         seen_pids: set[tuple[str, int]] = set()
@@ -858,6 +1038,16 @@ class WindowFence:
                 recalls_this_pass.extend(recs)
                 children_this_pass.extend(kids)
                 modals_fenced_this_pass.extend(mfs)
+
+        # 1b. For slots currently Peeked on Display 1, pull newly opened virtual-display child windows to Display 1
+        seen_peek_pids: set[tuple[str, int]] = set()
+        for slot in peeked_slots:
+            for pid in list(slot.bound_pids):
+                if (slot.slot_id, pid) in seen_peek_pids:
+                    continue
+                seen_peek_pids.add((slot.slot_id, pid))
+                followed = await self.peek_follow_pid_windows_now(slot.slot_id, pid)
+                peek_followed_this_pass.extend(followed)
 
         # 2. Scan global Layer-8 & cross-PID XPC modal panels (`NSOpenPanel` / `NSSavePanel` / Alert)
         modals = await self.scan_modal_panels(bound_slots)
@@ -884,6 +1074,7 @@ class WindowFence:
             "recalls": recalls_this_pass,
             "children_captured": children_this_pass,
             "modals_fenced": modals_fenced_this_pass,
+            "peek_followed": peek_followed_this_pass,
             "modal_panels": modals,
         }
 

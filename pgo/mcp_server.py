@@ -173,12 +173,14 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "agentdock_release_slot",
-        "description": "Release an allocated virtual display slot and tear down its virtual display cleanly.",
+        "description": "Release an allocated virtual display slot and tear down its virtual display cleanly. By default stows slot windows (hides app if no external Display 1 windows, or minimizes only the slot window) so nothing spills onto Display 1. Set handoff_to_main=true to cleanly center the window on Display 1 for human takeover.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "slot_id": {"type": "string"},
                 "close_apps": {"type": "boolean", "default": False},
+                "stow_windows": {"type": "boolean", "default": True},
+                "handoff_to_main": {"type": "boolean", "default": False},
             },
             "required": ["slot_id"],
             "additionalProperties": False,

@@ -668,6 +668,23 @@ class VirtualDisplaySlotPool:
                     slot.bound_windows.pop(p, None)
             return slot.model_copy(deep=True)
 
+    async def sync_pid_windows(
+        self, slot_id: str, pid: int, live_wids: list[int]
+    ) -> SlotInfo:
+        """Replace `slot.bound_windows[pid]` with the ordered list of live window_ids."""
+        async with self._lock:
+            slot = self._slots.get(slot_id)
+            if slot is None:
+                raise SlotNotFoundError(f"Unknown slot_id: {slot_id}")
+            cleaned = [int(w) for w in live_wids if w]
+            if cleaned:
+                if pid not in slot.bound_pids:
+                    slot.bound_pids.append(pid)
+                slot.bound_windows[pid] = cleaned
+            else:
+                slot.bound_windows.pop(pid, None)
+            return slot.model_copy(deep=True)
+
     async def set_empty_since(self, slot_id: str, ts: float | None) -> None:
         async with self._lock:
             slot = self._slots.get(slot_id)

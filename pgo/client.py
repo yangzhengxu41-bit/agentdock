@@ -141,8 +141,23 @@ class PGOClient:
         r.raise_for_status()
         return r.json()
 
-    async def release_slot(self, slot_id: str, *, close_apps: bool = False) -> dict[str, Any]:
-        r = await self._http.post("/slots/release", json={"slot_id": slot_id, "close_apps": close_apps})
+    async def release_slot(
+        self,
+        slot_id: str,
+        *,
+        close_apps: bool = False,
+        stow_windows: bool = True,
+        handoff_to_main: bool = False,
+    ) -> dict[str, Any]:
+        r = await self._http.post(
+            "/slots/release",
+            json={
+                "slot_id": slot_id,
+                "close_apps": close_apps,
+                "stow_windows": stow_windows,
+                "handoff_to_main": handoff_to_main,
+            },
+        )
         r.raise_for_status()
         return r.json()
 

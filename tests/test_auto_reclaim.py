@@ -26,6 +26,9 @@ class FakeReclaimCua:
         self.windows: list[dict[str, Any]] = []
         self.removed_displays: list[int] = []
         self.hotkeys: list[tuple[int, list[str]]] = []
+        self.clicks: list[dict[str, Any]] = []
+        self.brought_to_front: list[int] = []
+        self.window_elements: dict[int, list[dict[str, Any]]] = {}
 
     async def start(self) -> dict[str, Any]:
         return {"status": "ok"}
@@ -40,6 +43,19 @@ class FakeReclaimCua:
     async def call_tool(self, name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
         if name == "hotkey":
             self.hotkeys.append((int(args["pid"]), list(args["keys"])))
+            return {"ok": True, "text": "ok", "structured": {}}
+        if name == "bring_to_front":
+            self.brought_to_front.append(int(args["pid"]))
+            return {"ok": True, "text": "ok", "structured": {}}
+        if name == "get_window_state":
+            wid = int(args["window_id"])
+            return {
+                "ok": True,
+                "text": "ok",
+                "structured": {"elements": list(self.window_elements.get(wid, []))},
+            }
+        if name == "click":
+            self.clicks.append(dict(args))
             return {"ok": True, "text": "ok", "structured": {}}
         if name in ("start_session", "end_session", "set_agent_cursor_enabled"):
             return {"ok": True, "text": "ok", "structured": {}}
@@ -92,6 +108,9 @@ class TestAutoReclaim(unittest.IsolatedAsyncioTestCase):
         unbound_s: float = 300.0,
         dead_grace_s: float = 120.0,
         empty_grace_s: float = 180.0,
+        hide_app_fn: Any = None,
+        is_app_hidden_fn: Any = None,
+        unhide_app_fn: Any = None,
     ) -> tuple[ParallelGUIOrchestrator, FakeReclaimCua]:
         fake = FakeReclaimCua()
         orch = ParallelGUIOrchestrator(
@@ -104,6 +123,11 @@ class TestAutoReclaim(unittest.IsolatedAsyncioTestCase):
             dead_pid_grace_s=dead_grace_s,
             empty_display_grace_s=empty_grace_s,
             pid_alive_fn=lambda p: p in alive_pids,
+            hide_app_fn=hide_app_fn,
+            is_app_hidden_fn=is_app_hidden_fn,
+            unhide_app_fn=unhide_app_fn,
+            main_display_bounds_fn=lambda: (0.0, 0.0, 1920.0, 1080.0),
+            release_stow_settle_s=0.0,
         )
         orch.cua = fake  # type: ignore[assignment]
         orch.slot_pool.cua = fake  # type: ignore[assignment]
@@ -126,7 +150,7 @@ class TestAutoReclaim(unittest.IsolatedAsyncioTestCase):
         await orch.slot_pool.initialize()
         try:
             # Slot 1: normal task (Tianyi)
-            s_tianyi = await orch.allocate_slot(AllocateSlotRequest(task_id="backup-job"))
+            s_tianyi = await orch.allocate_slot(AllocateSlotRequest(task_id="tianyi-b02"))
             fake.windows.append(
                 {
                     "window_id": 50159,
@@ -141,7 +165,7 @@ class TestAutoReclaim(unittest.IsolatedAsyncioTestCase):
 
             # Slot 2: resident keep_alive watcher (WeChat)
             s_wechat = await orch.allocate_slot(
-                AllocateSlotRequest(task_id="resident-monitor", keep_alive=True)
+                AllocateSlotRequest(task_id="wechat-watch-resident", keep_alive=True)
             )
             fake.windows.append(
                 {
@@ -345,7 +369,7 @@ class TestAutoReclaim(unittest.IsolatedAsyncioTestCase):
         # Switch to default Zero-Trust policy (only human owner or whitelist can keep_alive)
         orch.policy.update_config(
             allow_agent_keep_alive=False,
-            pinned_task_ids=["resident-monitor"],
+            pinned_task_ids=["wechat-watch-resident"],
         )
         await orch.slot_pool.initialize()
         try:
@@ -435,6 +459,333 @@ class TestAutoReclaim(unittest.IsolatedAsyncioTestCase):
                 human_override=True,
             )
             self.assertTrue(orch.slot_pool.get_slot(s_human_pin.slot_id).keep_alive)
+        finally:
+            await orch.slot_pool.shutdown()
+
+    async def test_plan_a_release_stows_app_via_native_hide_and_unhides_on_rebind(self) -> None:
+        alive = {2001}
+        hidden_pids: set[int] = set()
+        hide_calls: list[int] = []
+        unhide_calls: list[int] = []
+        bounds_at_unhide: list[dict[str, Any]] = []
+
+        def fake_hide(pid: int) -> bool:
+            hide_calls.append(pid)
+            hidden_pids.add(pid)
+            for w in fake.windows:
+                if w["pid"] == pid:
+                    w["is_on_screen"] = False
+            return True
+
+        def fake_unhide(pid: int) -> bool:
+            unhide_calls.append(pid)
+            for w in fake.windows:
+                if w["pid"] == pid and w["window_id"] == 8001:
+                    bounds_at_unhide.append(dict(w["bounds"]))
+                    w["is_on_screen"] = True
+            hidden_pids.discard(pid)
+            return True
+
+        orch, fake = self._make_orch(
+            alive,
+            hide_app_fn=fake_hide,
+            is_app_hidden_fn=lambda p: p in hidden_pids,
+            unhide_app_fn=fake_unhide,
+        )
+        await orch.slot_pool.initialize()
+        try:
+            s1 = await orch.allocate_slot(AllocateSlotRequest(task_id="chrome-task-1"))
+            fake.windows.extend(
+                [
+                    {
+                        "window_id": 8001,
+                        "pid": 2001,
+                        "app_name": "Google Chrome",
+                        "layer": 0,
+                        "is_on_screen": True,
+                        "title": "Creem",
+                        "bounds": {"x": 1950.0, "y": 30.0, "width": 1600.0, "height": 950.0},
+                    },
+                    # Off-screen Chromium helper surface must NOT count as an external window
+                    {
+                        "window_id": 8002,
+                        "pid": 2001,
+                        "app_name": "Google Chrome",
+                        "layer": 0,
+                        "is_on_screen": False,
+                        "title": "",
+                        "bounds": {"x": 200.0, "y": 50.0, "width": 400.0, "height": 100.0},
+                    },
+                ]
+            )
+            await orch.bind_app(BindAppRequest(slot_id=s1.slot_id, pid=2001))
+
+            # Default release (close_apps=False) must hide Chrome silently without Cmd+Q
+            # AND pre-park its hidden window centered on Display 1 so clicking Dock never opens on Display 2
+            await orch.release_slot(ReleaseSlotRequest(slot_id=s1.slot_id))
+            self.assertEqual(hide_calls, [2001])
+            self.assertEqual(fake.hotkeys, [])
+            self.assertEqual(fake.clicks, [])
+            self.assertIn(2001, hidden_pids)
+            parked_b = fake.windows[0]["bounds"]
+            self.assertGreaterEqual(parked_b["x"], 40.0)
+            self.assertLessEqual(parked_b["x"] + parked_b["width"], 1920.0)
+
+            # Next task re-binding the hidden Chrome PID must pre-move into slot BEFORE unhide (0ms flash!)
+            s2 = await orch.allocate_slot(AllocateSlotRequest(task_id="chrome-task-2"))
+            bound = await orch.bind_app(BindAppRequest(slot_id=s2.slot_id, pid=2001))
+            self.assertEqual(unhide_calls, [2001])
+            self.assertEqual(len(bounds_at_unhide), 1)
+            self.assertGreaterEqual(bounds_at_unhide[0]["x"], 1920.0)
+            self.assertEqual(bound["window_id"], 8001)
+            self.assertNotIn(2001, hidden_pids)
+        finally:
+            await orch.slot_pool.shutdown()
+
+    async def test_plan_a_release_minimizes_only_slot_window_when_external_window_exists(self) -> None:
+        alive = {2002}
+        hide_calls: list[int] = []
+        orch, fake = self._make_orch(alive, hide_app_fn=lambda p: (hide_calls.append(p) or True))
+        await orch.slot_pool.initialize()
+        try:
+            s1 = await orch.allocate_slot(AllocateSlotRequest(task_id="chrome-dual-win"))
+            fake.windows.append(
+                {
+                    "window_id": 8101,
+                    "pid": 2002,
+                    "app_name": "Google Chrome",
+                    "layer": 0,
+                    "is_on_screen": True,
+                    "title": "Slot Window",
+                    "bounds": {"x": 1950.0, "y": 30.0, "width": 1400.0, "height": 900.0},
+                }
+            )
+            fake.window_elements[8101] = [
+                {"element_token": "s1:1", "role": "AXButton", "subrole": "AXCloseButton", "enabled": True},
+                {"element_token": "s1:2", "role": "AXButton", "subrole": "AXFullScreenButton", "enabled": True},
+                {"element_token": "s1:3", "role": "AXButton", "subrole": "AXMinimizeButton", "enabled": True},
+            ]
+            await orch.bind_app(BindAppRequest(slot_id=s1.slot_id, pid=2002))
+            # User also has another Chrome window open on Display 1 outside the slot
+            fake.windows.append(
+                {
+                    "window_id": 8199,
+                    "pid": 2002,
+                    "app_name": "Google Chrome",
+                    "layer": 0,
+                    "is_on_screen": True,
+                    "title": "User Main Window",
+                    "bounds": {"x": 100.0, "y": 100.0, "width": 1200.0, "height": 800.0},
+                }
+            )
+
+            await orch.release_slot(ReleaseSlotRequest(slot_id=s1.slot_id))
+            # Must NOT hide the whole app because Display 1 has window 8199
+            self.assertEqual(hide_calls, [])
+            # Must click ONLY AXMinimizeButton (s1:3) in background on window 8101
+            self.assertEqual(len(fake.clicks), 1)
+            self.assertEqual(fake.clicks[0]["window_id"], 8101)
+            self.assertEqual(fake.clicks[0]["element_token"], "s1:3")
+            self.assertEqual(fake.clicks[0]["delivery_mode"], "background")
+        finally:
+            await orch.slot_pool.shutdown()
+
+    async def test_plan_a_handoff_to_main_and_stow_opt_out(self) -> None:
+        alive = {2003, 2004}
+        hide_calls: list[int] = []
+        orch, fake = self._make_orch(alive, hide_app_fn=lambda p: (hide_calls.append(p) or True))
+        await orch.slot_pool.initialize()
+        try:
+            # 1) handoff_to_main=True cleanly centers window on Display 1 (1920x1080)
+            s1 = await orch.allocate_slot(AllocateSlotRequest(task_id="kyc-handoff"))
+            fake.windows.append(
+                {
+                    "window_id": 8201,
+                    "pid": 2003,
+                    "app_name": "Google Chrome",
+                    "layer": 0,
+                    "is_on_screen": True,
+                    "title": "Creem KYC",
+                    "bounds": {"x": 1950.0, "y": 30.0, "width": 1800.0, "height": 1000.0},
+                }
+            )
+            await orch.bind_app(BindAppRequest(slot_id=s1.slot_id, pid=2003))
+            await orch.release_slot(
+                ReleaseSlotRequest(slot_id=s1.slot_id, handoff_to_main=True)
+            )
+            self.assertEqual(hide_calls, [])
+            self.assertIn(2003, fake.brought_to_front)
+            b = fake.windows[0]["bounds"]
+            self.assertGreaterEqual(b["x"], 40.0)
+            self.assertLessEqual(b["x"] + b["width"], 1920.0)
+            self.assertLessEqual(b["width"], 1440.0)
+            self.assertLessEqual(b["height"], 900.0)
+
+            # 2) stow_windows=False leaves window untouched
+            s2 = await orch.allocate_slot(AllocateSlotRequest(task_id="no-stow"))
+            fake.windows.append(
+                {
+                    "window_id": 8202,
+                    "pid": 2004,
+                    "app_name": "Notes",
+                    "layer": 0,
+                    "is_on_screen": True,
+                    "title": "Notes",
+                    "bounds": {"x": 1950.0, "y": 30.0, "width": 900.0, "height": 600.0},
+                }
+            )
+            await orch.bind_app(BindAppRequest(slot_id=s2.slot_id, pid=2004))
+            await orch.release_slot(
+                ReleaseSlotRequest(slot_id=s2.slot_id, stow_windows=False)
+            )
+            self.assertEqual(hide_calls, [])
+            self.assertEqual(fake.clicks, [])
+        finally:
+            await orch.slot_pool.shutdown()
+
+    async def test_plan_a_shared_pid_across_slots_never_hidden(self) -> None:
+        alive = {2005}
+        hide_calls: list[int] = []
+        orch, fake = self._make_orch(alive, hide_app_fn=lambda p: (hide_calls.append(p) or True))
+        await orch.slot_pool.initialize()
+        try:
+            s1 = await orch.allocate_slot(AllocateSlotRequest(task_id="shared-1"))
+            fake.windows.append(
+                {
+                    "window_id": 8301,
+                    "pid": 2005,
+                    "app_name": "Google Chrome",
+                    "layer": 0,
+                    "is_on_screen": True,
+                    "title": "Tab 1",
+                    "bounds": {"x": 1950.0, "y": 30.0, "width": 1400.0, "height": 900.0},
+                }
+            )
+            await orch.bind_app(BindAppRequest(slot_id=s1.slot_id, pid=2005))
+
+            s2 = await orch.allocate_slot(AllocateSlotRequest(task_id="shared-2"))
+            fake.windows.append(
+                {
+                    "window_id": 8302,
+                    "pid": 2005,
+                    "app_name": "Google Chrome",
+                    "layer": 0,
+                    "is_on_screen": True,
+                    "title": "Tab 2",
+                    "bounds": {"x": 3870.0, "y": 30.0, "width": 1400.0, "height": 900.0},
+                }
+            )
+            await orch.bind_app(BindAppRequest(slot_id=s2.slot_id, pid=2005))
+
+            await orch.release_slot(ReleaseSlotRequest(slot_id=s1.slot_id))
+            self.assertEqual(hide_calls, [])
+            self.assertEqual(fake.clicks, [])
+        finally:
+            await orch.slot_pool.shutdown()
+
+    async def test_peek_bidirectional_child_window_follow_and_return(self) -> None:
+        alive = {5633}
+        orch, fake = self._make_orch(alive)
+        await orch.slot_pool.initialize()
+        try:
+            s1 = await orch.allocate_slot(
+                AllocateSlotRequest(task_id="wechat-watch-resident", keep_alive=True)
+            )
+            fake.windows.append(
+                {
+                    "window_id": 426,
+                    "pid": 5633,
+                    "app_name": "WeChat",
+                    "layer": 0,
+                    "is_on_screen": True,
+                    "title": "微信",
+                    "bounds": {"x": 1950.0, "y": 30.0, "width": 1280.0, "height": 820.0},
+                }
+            )
+            await orch.bind_app(BindAppRequest(slot_id=s1.slot_id, pid=5633))
+
+            # 1) User peeks WeChat onto Display 1
+            res = await orch.peek_slot(s1.slot_id)
+            self.assertTrue(res["ok"])
+            self.assertLess(fake.windows[0]["bounds"]["x"], 1920.0)
+
+            # 2) While peeked, user clicks a chat image -> WeChat opens image viewer on Display 2!
+            fake.windows.append(
+                {
+                    "window_id": 127188,
+                    "pid": 5633,
+                    "app_name": "WeChat",
+                    "layer": 0,
+                    "is_on_screen": True,
+                    "title": "图片和视频",
+                    "bounds": {"x": 3014.0, "y": 50.0, "width": 825.0, "height": 997.0},
+                }
+            )
+
+            # 3) Patrol immediately pulls the image viewer onto Display 1 (clamped & centered)
+            p1 = await orch.window_fence.patrol_once()
+            self.assertEqual(len(p1["peek_followed"]), 1)
+            self.assertEqual(p1["peek_followed"][0]["window_id"], 127188)
+            img_b = fake.windows[1]["bounds"]
+            self.assertGreaterEqual(img_b["x"], 40.0)
+            self.assertLessEqual(img_b["x"] + img_b["width"], 1920.0)
+            self.assertLessEqual(img_b["height"], 960.0)
+
+            # 4) User manually drags image viewer to left side of Display 1 -> patrol MUST NOT fight it
+            fake.windows[1]["bounds"]["x"] = 120.0
+            fake.windows[1]["bounds"]["y"] = 80.0
+            p2 = await orch.window_fence.patrol_once()
+            self.assertEqual(p2["peek_followed"], [])
+            self.assertEqual(fake.windows[1]["bounds"]["x"], 120.0)
+
+            # 5) Unpeek returns BOTH main WeChat AND image viewer cleanly back into slot-1 (x >= 1920)
+            await orch.unpeek_slot(s1.slot_id)
+            self.assertGreaterEqual(fake.windows[0]["bounds"]["x"], 1920.0)
+            self.assertGreaterEqual(fake.windows[1]["bounds"]["x"], 1920.0)
+        finally:
+            await orch.slot_pool.shutdown()
+
+    async def test_bind_prefers_main_window_over_image_viewer_and_prunes_closed_wid(self) -> None:
+        alive = {5633}
+        orch, fake = self._make_orch(alive)
+        await orch.slot_pool.initialize()
+        try:
+            s1 = await orch.allocate_slot(
+                AllocateSlotRequest(task_id="wechat-primary", keep_alive=True)
+            )
+            # Transient image viewer appears BEFORE main WeChat window in list_windows
+            fake.windows.extend(
+                [
+                    {
+                        "window_id": 127188,
+                        "pid": 5633,
+                        "app_name": "WeChat",
+                        "layer": 0,
+                        "is_on_screen": True,
+                        "title": "图片和视频",
+                        "bounds": {"x": 1950.0, "y": 30.0, "width": 825.0, "height": 997.0},
+                    },
+                    {
+                        "window_id": 426,
+                        "pid": 5633,
+                        "app_name": "WeChat",
+                        "layer": 0,
+                        "is_on_screen": True,
+                        "title": "微信",
+                        "bounds": {"x": 1950.0, "y": 30.0, "width": 1280.0, "height": 820.0},
+                    },
+                ]
+            )
+            bound = await orch.bind_app(BindAppRequest(slot_id=s1.slot_id, pid=5633))
+            # Must choose main WeChat window (426), NOT transient viewer (127188)
+            self.assertEqual(bound["window_id"], 426)
+
+            # Simulate stale closed wid sitting at index 0, then peek -> must prune & peek live 426
+            await orch.slot_pool.sync_pid_windows(s1.slot_id, 5633, [999999, 426])
+            fake.windows = [w for w in fake.windows if w["window_id"] == 426]
+            peek_res = await orch.peek_slot(s1.slot_id)
+            self.assertEqual(peek_res["window_id"], 426)
+            self.assertEqual(orch.slot_pool.get_slot(s1.slot_id).bound_windows[5633], [426])
         finally:
             await orch.slot_pool.shutdown()
 
